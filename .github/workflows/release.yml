@@ -161,8 +161,10 @@ jobs:
       fail-fast: true
       matrix:
         include:
+          # Pinned: ubuntu-latest (26.04) ships rpm 6, whose per-package build directory breaks
+          # electron-installer-redhat (its spec copies usr/* from the top of BUILD/).
           - arch: x64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             script: make:linux
           - arch: arm64
             runner: ubuntu-24.04-arm
