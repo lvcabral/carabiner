@@ -1298,14 +1298,20 @@ window.addEventListener("DOMContentLoaded", function () {
     } else if (event.altKey && !keyCode.startsWith("Alt")) {
       keyCode = "Alt+" + keyCode;
     } else if (event.metaKey && !keyCode.startsWith("Meta")) {
-      keyCode = "Meta+" + keyCode;
+      // The key maps call it "Command" on macOS
+      keyCode = (isMacOS ? "Command+" : "Meta+") + keyCode;
     }
     if (controlType === "ecp") {
       const key = ecpKeysMap.get(keyCode);
       if (key && key.toLowerCase() !== "ignore") {
+        // macOS doesn't deliver keyup for a key pressed while Cmd is held, so a
+        // keydown would never be released: send a single keypress instead.
+        const isCommandKey = isMacOS && keyCode.startsWith("Command+");
+        if (isCommandKey && mod !== 0) return;
+        const ecpMod = isCommandKey ? -1 : mod;
         if (mod === 0 && showKeystrokes) displayKeyIndicator(formatDeviceKeyLabel(key, "ecp"));
-        recordScriptStep(key, mod);
-        sendKey(key, mod);
+        recordScriptStep(key, ecpMod);
+        sendKey(key, ecpMod);
       } else if (
         !["Alt", "Control", "Meta", "Shift", "Tab", "Dead"].includes(event.key) &&
         mod === 0
