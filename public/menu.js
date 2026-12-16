@@ -9,7 +9,7 @@
  *--------------------------------------------------------------------------------------------*/
 const { Menu, BrowserWindow, app, shell, Tray, MenuItem } = require("electron");
 const path = require("path");
-const { streamLabel, hasLockedControl } = require("./stream-utils");
+const { streamMenuLabel, hasLockedControl } = require("./stream-utils");
 
 let alwaysOnTopMenuItem;
 let copyScreenshotMenuItem;
@@ -57,8 +57,9 @@ function activeWindowLabel(settings, captureDevices) {
   const pair = getActivePair(settings);
   if (!pair) return "No active window";
   const cap = (captureDevices || []).find((d) => d.deviceId === pair.captureDeviceId);
-  // A stream shows "<name> (RCE)": its control is built in and shares the name.
-  if (cap?.kind === "stream") return streamLabel(cap);
+  // A stream shows "<name> (RCE)": its control is built in and shares the name. A Cloud Emulator
+  // device adds its state: "<name> (RCE · Running)".
+  if (cap?.kind === "stream") return streamMenuLabel(cap);
   const capName = cap?.label || pair.captureDeviceId || "Capture device";
   const ctl = pair.controlDeviceId
     ? settings?.control?.deviceList?.find((d) => d.id === pair.controlDeviceId)
@@ -672,7 +673,7 @@ function windowEntryLabel(device, index, pairs, settings) {
   const control = pair?.controlDeviceId
     ? settings?.control?.deviceList?.find((d) => d.id === pair.controlDeviceId)
     : null;
-  if (device.kind === "stream") return streamLabel(device);
+  if (device.kind === "stream") return streamMenuLabel(device);
   const capLabel = device.label || `Device ${index + 1}`;
   // Show only the control device's alias/type here (no IP / MAC) to keep the label readable.
   const controlName = control ? (control.alias ? `${control.type}: ${control.alias}` : control.type) : null;

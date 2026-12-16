@@ -83,6 +83,7 @@ const {
   mergeWindowSources,
   renameAccount,
   removeAccount,
+  RCE_MISSING,
 } = require("./rce-accounts");
 const { startMcpServer, stopMcpServer, isRunning: isMcpRunning, getPort: getMcpPort } = require("./mcp-server");
 const packageInfo = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf8"));
@@ -284,6 +285,7 @@ function broadcastControlList() {
 // sources' built-in controls, save, then tell every window.
 function commitStreamSources(sources) {
   sources = dropDuplicateSimulators(sources);
+  const before = getStreamSources();
   settings.streams = { ...(settings.streams || {}), sources };
   const remaining = new Set(sources.map(streamDeviceId));
   const removed = (settings.pairs || []).filter(
@@ -299,6 +301,45 @@ function commitStreamSources(sources) {
   saveSettings(settings);
   broadcastControlList();
   rebuildMenus();
+  // A Cloud Emulator device just chosen (or an account added) gets its state kept current.
+  if (!rceStatusTimer) scheduleRceStatusRefresh();
+  reconnectStartedDevices(before, sources);
+}
+
+// Only Cloud Emulator statuses changed: save and update the settings window and menus, without
+// the control/pair re-sync and broadcasts of a catalog change.
+function commitRceStatuses(sources) {
+  const before = getStreamSources();
+  settings.streams = { ...(settings.streams || {}), sources };
+  saveSettings(settings);
+  mainWindow?.webContents?.send("stream-sources-updated", sources.map(publicSource));
+  rebuildMenus();
+  reconnectStartedDevices(before, sources);
+}
+
+// Apply a catalog from a Cloud Emulator listing or lookup: nothing, the light status-only path,
+// or a full commit.
+const withoutStatus = (sources) => JSON.stringify(sources.map(({ status, ...rest }) => rest));
+function updateRceSources(sources) {
+  const before = getStreamSources();
+  if (JSON.stringify(sources) === JSON.stringify(before)) return;
+  if (withoutStatus(sources) === withoutStatus(before)) commitRceStatuses(sources);
+  else commitStreamSources(sources);
+}
+
+// A Cloud Emulator device that came up (e.g. it took longer to boot than its window waited)
+// reconnects its window.
+function reconnectStartedDevices(before, after) {
+  const wasRunning = new Set(before.filter((s) => s.status === "running").map((s) => s.id));
+  after
+    .filter((s) => s.type === "rce" && s.status === "running" && !wasRunning.has(s.id))
+    .forEach((s) => restartStreamWindow(streamDeviceId(s)));
+}
+
+// Ask the window showing a stream source to connect again (a no-op unless its stream stopped).
+function restartStreamWindow(captureDeviceId) {
+  const pair = (settings.pairs || []).find((p) => p.captureDeviceId === captureDeviceId);
+  getWindow(pair?.id)?.webContents?.send("shared-window-channel", { type: "restart-stream" });
 }
 
 // Video sources chosen on the Video tab (unchecked ones are hidden from menus and MCP too).
@@ -311,8 +352,100 @@ function getAllSources() {
       label: s.name,
       kind: "stream",
       streamType: s.type,
+      // A Cloud Emulator device's state ("running", "pending", "shutdown"...), shown in the menus.
+      ...(s.status ? { status: s.status } : {}),
     }));
   return [...(captureDevices || []).filter((d) => !hidden.has(d.deviceId)), ...streams];
+}
+
+// ----- Cloud Emulator device state -----------------------------------------------------------
+// Statuses are refreshed in the background while a Cloud Emulator device is chosen (so the menus
+// show its state), quickly while one is starting. Picking a shut-down device from a menu or the
+// Video tab offers to start it (the start dialog in the settings window).
+const RCE_STATUS_REFRESH_MS = 60 * 1000;
+const RCE_STARTING_REFRESH_MS = 5 * 1000;
+let rceStatusTimer = null;
+
+// List some accounts (ids) or all of them and merge the result into the catalog. Accounts that
+// fail are reported, not fatal. Only saves/broadcasts when something changed.
+// The accounts are listed in parallel (a slow or unreachable one doesn't hold up the others),
+// then merged into the catalog as it is once they're back (see applyAccountListings: an account
+// removed meanwhile is skipped, so its devices aren't brought back).
+async function refreshRceAccounts(accountIds) {
+  const targets = getRceAccounts().filter((a) => !accountIds || accountIds.includes(a.id));
+  const listings = await Promise.allSettled(
+    targets.map((a) => streamSignaling.listRceDevices({ token: unsealToken(a.token), apiUrl: a.apiUrl || "" }))
+  );
+  const { sources, errors } = applyAccountListings(getStreamSources(), getRceAccounts(), targets, listings, () =>
+    newId("rce")
+  );
+  updateRceSources(sources);
+  return { ok: Object.keys(errors).length === 0, errors };
+}
+
+const isChosenRce = (s) => s.type === "rce" && s.chosen !== false && s.status !== RCE_MISSING;
+
+function scheduleRceStatusRefresh(delay) {
+  stopRceStatusRefresh();
+  if (isQuitting) return;
+  const chosen = getStreamSources().filter(isChosenRce);
+  if (!chosen.length) return; // nothing in the menus to keep current
+  const starting = chosen.some((s) => s.status === "pending");
+  rceStatusTimer = setTimeout(async () => {
+    rceStatusTimer = null;
+    // Only list the accounts with a device in the menus; while one is starting, only its account.
+    const watched = getStreamSources().filter(isChosenRce);
+    const pending = watched.filter((s) => s.status === "pending");
+    const accountIds = [...new Set((pending.length ? pending : watched).map((s) => s.accountId).filter(Boolean))];
+    if (accountIds.length) await refreshRceAccounts(accountIds).catch(() => {});
+    scheduleRceStatusRefresh();
+  }, delay ?? (starting ? RCE_STARTING_REFRESH_MS : RCE_STATUS_REFRESH_MS));
+}
+
+function stopRceStatusRefresh() {
+  clearTimeout(rceStatusTimer);
+  rceStatusTimer = null;
+}
+
+// Record a Cloud Emulator source's status (from a direct lookup) if it changed.
+function setRceStatus(sourceId, status) {
+  if (!status) return;
+  updateRceSources(getStreamSources().map((s) => (s.id === sourceId ? { ...s, status } : s)));
+}
+
+// The current status of a Cloud Emulator video source ("stream:<id>"), looked up now (the cached
+// one may be minutes old). Null for any other source, or when the API can't be reached.
+async function freshRceStatus(captureDeviceId) {
+  const src = findStreamSource(captureDeviceId);
+  if (src?.type !== "rce" || src.status === RCE_MISSING) return null;
+  try {
+    const { status } = await streamSignaling.rceDeviceStatus(withSecret(src));
+    setRceStatus(src.id, status);
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+// Offer to start a shut-down Cloud Emulator device: the settings window shows the start dialog,
+// which activates the source once the device is starting.
+function promptRceStart(captureDeviceId) {
+  const src = findStreamSource(captureDeviceId);
+  if (!src || !mainWindow) return;
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+  mainWindow.webContents.send("rce-start-prompt", { deviceId: captureDeviceId, name: src.name });
+}
+
+// Menu actions that activate a source go through here: a shut-down Cloud Emulator device is
+// offered to start instead (the menu is rebuilt so its radio/checkbox doesn't stay toggled).
+async function activateFromMenu(captureDeviceId, activate) {
+  if ((await freshRceStatus(captureDeviceId)) === "shutdown") {
+    rebuildMenus();
+    promptRceStart(captureDeviceId);
+    return;
+  }
+  activate();
 }
 const recordingPairs = new Set(); // pairIds whose Display window is currently recording video
 let isScriptRecording = false;
@@ -1229,11 +1362,15 @@ app.whenReady().then(async () => {
   (settings.pairs || []).filter((p) => p.visible !== false).forEach((pair) => openPair(pair));
   // Drive the windows submenu: Enabled/Visible (multi mode) or device switch (single mode).
   setWindowActions({
-    enableCapture: setCaptureWindowEnabled,
+    enableCapture: (deviceId, enabled) =>
+      enabled
+        ? activateFromMenu(deviceId, () => setCaptureWindowEnabled(deviceId, true))
+        : setCaptureWindowEnabled(deviceId, false),
     setVisible: setCaptureWindowVisible,
     isVisible: isCaptureWindowVisible,
-    switchDevice: switchToWindow,
+    switchDevice: (deviceId) => activateFromMenu(deviceId, () => switchToWindow(deviceId)),
   });
+  scheduleRceStatusRefresh();
 
   // With no Display window (no capture device connected, or all disabled) there's nothing
   // to look at, so always show the settings window at start so the user can configure one.
@@ -1579,6 +1716,9 @@ app.whenReady().then(async () => {
     const pairId = senderToPair.get(sender.id);
     if (!source || !pairId) return { ok: false, message: "Stream source not found" };
     streamSignaling.startSession(pairId, withSecret(source), (msg) => {
+      // A Cloud Emulator session that failed because the device isn't running reports its status:
+      // record it, so the device coming back up counts as a change and reconnects this window.
+      if (msg.type === "failure" && msg.deviceStatus) setRceStatus(source.id, msg.deviceStatus);
       if (!sender.isDestroyed()) sender.send("stream-signal", msg);
     });
     return { ok: true, name: source.name };
@@ -1661,21 +1801,39 @@ app.whenReady().then(async () => {
     return { ok: true, account: publicAccount(account), deviceCount: addedCount };
   };
 
-  // Refresh one account (accountId) or all of them. Accounts that fail are reported, not fatal.
-  // Runs when the settings window is shown (at most once a minute), so it only saves/broadcasts
-  // when something changed.
-  // The accounts are listed in parallel (a slow or unreachable one doesn't hold up the others),
-  // then merged into the catalog as it is once they're back (see applyAccountListings: an account
-  // removed meanwhile is skipped, so its devices aren't brought back).
-  ipcMain.handle("rce-refresh-accounts", async (_e, accountId) => {
-    const targets = getRceAccounts().filter((a) => !accountId || a.id === accountId);
-    const listings = await Promise.allSettled(
-      targets.map((a) => streamSignaling.listRceDevices({ token: unsealToken(a.token), apiUrl: a.apiUrl || "" }))
-    );
-    const before = getStreamSources();
-    const { sources, errors } = applyAccountListings(before, getRceAccounts(), targets, listings, () => newId("rce"));
-    if (JSON.stringify(sources) !== JSON.stringify(before)) commitStreamSources(sources);
-    return { ok: Object.keys(errors).length === 0, errors };
+  // Refresh one account (accountId) or all of them (see refreshRceAccounts). Runs when the
+  // settings window is shown (at most once a minute) and from the refresh buttons.
+  ipcMain.handle("rce-refresh-accounts", async (_e, accountId) =>
+    refreshRceAccounts(accountId ? [accountId] : undefined)
+  );
+
+  // Starting a shut-down Cloud Emulator device (see promptRceStart). `deviceId` is "stream:<id>".
+  ipcMain.handle("rce-device-status", async (_e, deviceId) => ({ status: await freshRceStatus(deviceId) }));
+  ipcMain.handle("rce-start-options", async (_e, deviceId) => {
+    const src = findStreamSource(deviceId);
+    if (src?.type !== "rce") return { ok: false, message: "Cloud Emulator device not found" };
+    try {
+      const options = await streamSignaling.rceStartOptions(withSecret(src));
+      setRceStatus(src.id, options.status);
+      return { ok: true, ...options };
+    } catch (error) {
+      return { ok: false, message: error.message };
+    }
+  });
+  ipcMain.handle("rce-start-device", async (_e, { deviceId, firmwareId, snapshotId, maxRuntime } = {}) => {
+    const src = findStreamSource(deviceId);
+    if (src?.type !== "rce") return { ok: false, message: "Cloud Emulator device not found" };
+    try {
+      const { status } = await streamSignaling.startRceDevice(withSecret(src), { firmwareId, snapshotId, maxRuntime });
+      setRceStatus(src.id, status);
+      scheduleRceStatusRefresh(RCE_STARTING_REFRESH_MS);
+      // A window already showing this device (it failed as shut down) connects again; it waits
+      // for the device to finish starting.
+      restartStreamWindow(deviceId);
+      return { ok: true, status };
+    } catch (error) {
+      return { ok: false, message: error.message };
+    }
   });
 
   ipcMain.handle("rce-rename-account", async (_e, { accountId, label } = {}) => {
@@ -2588,6 +2746,7 @@ app.whenReady().then(async () => {
     isQuitting = true;
     stopSleepWatcher();
     stopUpdateChecks();
+    stopRceStatusRefresh();
     streamSignaling.stopAll();
     if (isMcpRunning()) {
       stopMcpServer();

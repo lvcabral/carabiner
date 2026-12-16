@@ -61,6 +61,15 @@ function showReconnectingOverlay() {
   reconnectingOverlay.style.display = "flex";
 }
 
+// Remove the "no capture device" error image, if it's showing.
+function hideFallbackImage() {
+  if (overlayImage.src.includes("no-capture-device.png")) {
+    overlayImage.style.opacity = "0";
+    overlayImage.src = "";
+    overlayImage.style.display = "none";
+  }
+}
+
 function hideReconnectingOverlay() {
   reconnectingOverlay.style.display = "none";
 }
@@ -489,7 +498,17 @@ async function handleSetAudioEnabled(enabled) {
   }
 }
 
+// Main asks a stream window to connect again, e.g. its Cloud Emulator device was just started
+// after this window failed on it being shut down. A stream still connecting waits by itself.
+function handleRestartStream() {
+  if (!isStreamId(myCaptureDeviceId) || videoState !== "stopped" || !ensureMyConstraints()) return;
+  cancelStreamRetry();
+  hideFallbackImage(); // the connecting overlay shows while it loads
+  renderDisplay(currentConstraints);
+}
+
 const eventHandlers = {
+  "restart-stream": handleRestartStream,
   "set-border-width": handleSetBorderWidth,
   "set-border-style": handleSetBorderStyle,
   "set-border-color": handleSetBorderColor,
@@ -2471,11 +2490,7 @@ function updateCaptureDeviceList(captureDevices) {
     shouldUpdateUI = true;
   } else {
     // Devices available
-    if (overlayImage.src.includes("no-capture-device.png")) {
-      overlayImage.style.opacity = "0";
-      overlayImage.src = "";
-      overlayImage.style.display = "none";
-    }
+    hideFallbackImage();
 
     // Check if current device is still available
     if (currentDeviceId && !currentDeviceStillExists && videoState !== "stopped") {
