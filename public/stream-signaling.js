@@ -24,6 +24,10 @@ const RCE_KEEPALIVE_MS = 25000; // Janus sessions time out at 60s
 const RCE_NEGOTIATION_TIMEOUT = 20000;
 const RCE_PENDING_POLL_MS = 5000;
 const RCE_PENDING_POLL_LIMIT = 36;
+// Right after Carabiner asks a device to start, the API may still report it shut down (or running
+// without its stream yet) for a moment: a session started within this window keeps waiting.
+const RCE_START_GRACE_MS = 3 * 60 * 1000;
+const RCE_DEFAULT_MAX_RUNTIME = 3600;
 const CONNECT_TIMEOUT = 10000;
 
 // pairId -> { close() , send(msg) }
@@ -143,19 +147,67 @@ function startWhep(source, emit) {
 // handshake (which only a Node client can set). Details change on every device restart, so they
 // are re-resolved each time a session starts (the window's retry loop restarts the session).
 const pick = (obj, snake, camel) => obj?.[snake] ?? obj?.[camel];
+const rceDeviceName = (device) => device.name || `Device ${device.id}`;
 
 function rceApiBase(source) {
   return (source.apiUrl || RCE_DEFAULT_API).replace(/\/+$/, "");
 }
 
-async function rceGet(source, path) {
+// The API describes a rejected request (unknown firmware, max_runtime too large...) in its body.
+async function rceErrorDetail(res) {
+  try {
+    const body = await res.json();
+    const detail = body?.detail ?? body?.message ?? body?.error;
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail)) return detail.map((d) => d?.msg || String(d)).join("; ");
+  } catch {
+    // no JSON body
+  }
+  return "";
+}
+
+async function rceRequest(source, path, { method = "GET", body } = {}) {
   const res = await fetch(rceApiBase(source) + path, {
-    headers: { Authorization: `Bearer ${source.token}`, Accept: "application/json" },
+    method,
+    headers: {
+      Authorization: `Bearer ${source.token}`,
+      Accept: "application/json",
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(API_REQUEST_TIMEOUT),
   });
   if (res.status === 401 || res.status === 403) throw new Error("Cloud Emulator token was rejected");
-  if (!res.ok) throw new Error(`Cloud Emulator API error (HTTP ${res.status})`);
-  return res.json();
+  if (!res.ok) {
+    const detail = await rceErrorDetail(res);
+    throw new Error(`Cloud Emulator API error (HTTP ${res.status})${detail ? `: ${detail}` : ""}`);
+  }
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
+const rceGet = (source, path) => rceRequest(source, path);
+
+// When Carabiner last asked each device to start (key: API base + device id). Right after a start
+// the API may still report the device shut down for a moment, so within RCE_START_GRACE_MS every
+// lookup reads it as "pending": the menus, the start dialog and a session waiting for the device
+// all see it starting instead of a stale "shutdown".
+const recentStarts = new Map();
+const startKey = (apiSource, deviceId) => `${rceApiBase(apiSource)}#${deviceId}`;
+const recentlyStarted = (apiSource, deviceId) =>
+  Date.now() - (recentStarts.get(startKey(apiSource, deviceId)) || 0) < RCE_START_GRACE_MS;
+
+function withEffectiveStatus(apiSource, device) {
+  if (device.status === "running") recentStarts.delete(startKey(apiSource, device.id));
+  return device.status === "shutdown" && recentlyStarted(apiSource, device.id) ? { ...device, status: "pending" } : device;
+}
+
+// The source's device as the management API lists it.
+async function findRceDevice(source) {
+  const devices = await rceGet(source, "/devices?items=0");
+  const device = (Array.isArray(devices) ? devices : []).find((d) => String(d.id) === String(source.deviceId));
+  if (!device) throw new Error(`Cloud Emulator device ${source.deviceId} was not found`);
+  return withEffectiveStatus(source, device);
 }
 
 async function listRceDevices(source) {
@@ -165,8 +217,8 @@ async function listRceDevices(source) {
   if (!Array.isArray(devices)) throw new Error("Unexpected response from the Cloud Emulator API");
   return devices.map((d) => ({
     id: d.id,
-    name: d.name || `Device ${d.id}`,
-    status: d.status,
+    name: rceDeviceName(d),
+    status: withEffectiveStatus(source, d).status,
     deviceType: pick(d, "device_type", "deviceType"),
   }));
 }
@@ -179,10 +231,8 @@ class RceNotRunning extends Error {
 }
 
 async function resolveRceStream(source) {
-  const devices = await rceGet(source, "/devices?items=0");
-  const device = (Array.isArray(devices) ? devices : []).find((d) => String(d.id) === String(source.deviceId));
-  if (!device) throw new Error(`Cloud Emulator device ${source.deviceId} was not found`);
-  const name = device.name || `Device ${device.id}`;
+  const device = await findRceDevice(source);
+  const name = rceDeviceName(device);
   if (device.status !== "running") throw new RceNotRunning(`Device '${name}' is not running`, device.status);
   const rd = pick(device, "running_device", "runningDevice");
   const streamId = pick(rd, "janus_id", "janusId");
@@ -201,6 +251,96 @@ async function resolveRceStream(source) {
   };
 }
 
+// ---- Starting a Cloud Emulator device ------------------------------------------------------
+// The device's current status ("running", "pending", "shutdown"...).
+async function rceDeviceStatus(source) {
+  const device = await findRceDevice(source);
+  return { status: device.status, name: rceDeviceName(device) };
+}
+
+// The device's snapshots that can be started from (ready ones), newest first.
+async function listRceSnapshots(source) {
+  const snapshots = await rceGet(source, `/devices/${encodeURIComponent(source.deviceId)}/snapshots`);
+  const createdAt = (s) => String(pick(s, "created_at", "createdAt") || "");
+  return (Array.isArray(snapshots) ? snapshots : [])
+    .filter((s) => s.ready !== false && s.id !== undefined && s.id !== null)
+    .sort((a, b) => createdAt(b).localeCompare(createdAt(a)));
+}
+
+const lastSnapshotId = (device) => pick(device, "last_snapshot_id", "lastSnapshotId");
+
+// The snapshot to preselect: the one the device last ran if it's listed, else the newest.
+function defaultSnapshotId(device, snapshots) {
+  const last = lastSnapshotId(device);
+  return snapshots.some((s) => String(s.id) === String(last)) ? last : snapshots[0]?.id;
+}
+
+// What the start dialog offers: the firmware versions for the device's type, with the one it
+// last ran preselected (else the first the API lists), and the device's snapshots, with the one
+// it last ran preselected (else the newest).
+async function rceStartOptions(source) {
+  const [device, versions, snapshots] = await Promise.all([
+    findRceDevice(source),
+    // Both lists are optional: without firmware the Cloud Emulator picks one, and without
+    // snapshots the device starts from its default one.
+    rceGet(source, "/firmwareVersions").catch(() => []),
+    listRceSnapshots(source).catch(() => []),
+  ]);
+  const deviceType = pick(device, "device_type", "deviceType");
+  const all = Array.isArray(versions) ? versions : [];
+  const sameType = all.filter((v) => {
+    const type = pick(v, "device_type", "deviceType");
+    return !deviceType || !type || type === deviceType;
+  });
+  const firmwares = (sameType.length ? sameType : all).map((v) => {
+    const id = String(pick(v, "firmware_version_id", "firmwareVersionId"));
+    return { id, name: pick(v, "display_name", "displayName") || id };
+  });
+  const last = pick(device, "firmware_version_id", "firmwareVersionId");
+  const firmwareId = firmwares.some((f) => f.id === String(last)) ? String(last) : firmwares[0]?.id || "";
+  const snapshotId = defaultSnapshotId(device, snapshots);
+  return {
+    name: rceDeviceName(device),
+    status: device.status,
+    firmwares,
+    firmwareId,
+    snapshots: snapshots.map((s) => ({
+      id: String(s.id),
+      name: s.name || `Snapshot ${s.id}`,
+      createdAt: pick(s, "created_at", "createdAt") || "",
+      firmwareName: pick(s, "firmware_version_display_name", "firmwareVersionDisplayName") || "",
+      base: !!s.base,
+    })),
+    snapshotId: snapshotId !== undefined && snapshotId !== null ? String(snapshotId) : "",
+  };
+}
+
+// Snapshot ids are integers in the API; the dialog hands them back as strings.
+const apiSnapshotId = (id) => (/^\d+$/.test(String(id)) ? Number(id) : id);
+
+// Ask the API to start the device; it boots in the background (status "pending", then "running").
+// Without a `snapshotId` it starts from the one it last ran, else its newest ready one (if the
+// snapshots can't be listed either, snapshot_id is left out and the API uses its default).
+async function startRceDevice(source, { firmwareId, snapshotId, maxRuntime } = {}) {
+  const device = await findRceDevice(source);
+  if (device.status === "running" || device.status === "pending") return { status: device.status };
+  const snapshot =
+    snapshotId || (lastSnapshotId(device) ?? (await listRceSnapshots(source).catch(() => []))[0]?.id);
+  const body = {
+    ...(snapshot !== undefined && snapshot !== null ? { snapshot_id: apiSnapshotId(snapshot) } : {}),
+    ...(firmwareId ? { firmware_version_id: String(firmwareId) } : {}),
+    max_runtime: Number(maxRuntime) > 0 ? Math.round(Number(maxRuntime)) : RCE_DEFAULT_MAX_RUNTIME,
+  };
+  const started = await rceRequest(source, `/devices/${encodeURIComponent(source.deviceId)}/start`, {
+    method: "POST",
+    body,
+  });
+  recentStarts.set(startKey(source, source.deviceId), Date.now());
+  instanceCache.delete(source.id);
+  const status = started?.status && started.status !== "shutdown" ? started.status : "pending";
+  return { status };
+}
+
 function startRce(source, emit) {
   let cancelled = false;
   let failed = false;
@@ -213,11 +353,12 @@ function startRce(source, emit) {
   let janusToken;
   const pending = new Map();
 
-  const fail = (message, noRetry = false) => {
+  // `deviceStatus`: the device's status when it failed for not running, so main can record it.
+  const fail = (message, noRetry = false, deviceStatus) => {
     if (failed || cancelled) return;
     failed = true;
     teardown();
-    emit({ type: "failure", message, noRetry });
+    emit({ type: "failure", message, noRetry, deviceStatus });
   };
 
   const rejectAll = (err) => {
@@ -302,13 +443,17 @@ function startRce(source, emit) {
         break;
       } catch (err) {
         if (cancelled) return;
-        if (err instanceof RceNotRunning && err.status === "pending" && polls < RCE_PENDING_POLL_LIMIT) {
+        // Shut down right after a start already reads "pending"; running without its stream
+        // yet is also still starting.
+        const starting = err.status === "pending" || recentlyStarted(source, source.deviceId);
+        if (err instanceof RceNotRunning && starting && polls < RCE_PENDING_POLL_LIMIT) {
           emit({ type: "status", message: "Waiting for the Cloud Emulator device to start…" });
           await new Promise((r) => setTimeout(r, RCE_PENDING_POLL_MS));
           if (cancelled) return;
           continue;
         }
-        return fail(err.message, err instanceof RceNotRunning || /token was rejected/.test(err.message));
+        const notRunning = err instanceof RceNotRunning;
+        return fail(err.message, notRunning || /token was rejected/.test(err.message), notRunning ? err.status : undefined);
       }
     }
     janusToken = stream.janusToken;
@@ -398,10 +543,8 @@ const instanceCache = new Map(); // source id -> { base, at }
 async function resolveRceInstanceBase(source) {
   const cached = instanceCache.get(source.id);
   if (cached && Date.now() - cached.at < INSTANCE_CACHE_MS) return cached.base;
-  const devices = await rceGet(source, "/devices?items=0");
-  const device = (Array.isArray(devices) ? devices : []).find((d) => String(d.id) === String(source.deviceId));
-  if (!device) throw new Error(`Cloud Emulator device ${source.deviceId} was not found`);
-  const name = device.name || `Device ${device.id}`;
+  const device = await findRceDevice(source);
+  const name = rceDeviceName(device);
   if (device.status !== "running") throw new Error(`Device '${name}' is not running`);
   const rd = pick(device, "running_device", "runningDevice");
   const uuid = pick(rd, "instance_uuid", "instanceUuid");
@@ -558,4 +701,15 @@ function stopAll() {
   for (const id of [...sessions.keys()]) stopSession(id);
 }
 
-module.exports = { sendControlKey, listRceDevices, startSession, stopSession, relayFromWindow, testSource, stopAll };
+module.exports = {
+  sendControlKey,
+  listRceDevices,
+  rceDeviceStatus,
+  rceStartOptions,
+  startRceDevice,
+  startSession,
+  stopSession,
+  relayFromWindow,
+  testSource,
+  stopAll,
+};

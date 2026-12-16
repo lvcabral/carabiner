@@ -21,6 +21,16 @@ const streamKindLabel = (type) => STREAM_KIND_LABELS[type] || "Stream";
 // "<name> (RCE)" — how a stream is named in menus and window titles (its control is built in
 // and shares the name, so no "→ control" suffix).
 const streamLabel = ({ label, streamType }) => `${label} (${streamKindLabel(streamType)})`;
+// How a Cloud Emulator device's state reads in the menus ("running" -> "Running", etc.).
+const RCE_STATUS_LABELS = { pending: "Starting", shutdown: "Shut down" };
+const rceStatusLabel = (status) =>
+  RCE_STATUS_LABELS[status] || (status ? status.charAt(0).toUpperCase() + status.slice(1) : "");
+// The menu entry of a stream: "<name> (RCE · Shut down)" for a Cloud Emulator device with a known
+// state, else the plain stream label.
+const streamMenuLabel = ({ label, streamType, status }) => {
+  const state = streamType === "rce" ? rceStatusLabel(status) : "";
+  return `${label} (${streamKindLabel(streamType)}${state ? ` · ${state}` : ""})`;
+};
 
 // Simulator and Cloud Emulator streams carry their own control, so their pair is locked to it. A
 // WebRTC stream URL's built-in control ("Same host as stream") is only a default.
@@ -62,6 +72,7 @@ module.exports = {
   streamDeviceId,
   streamKindLabel,
   streamLabel,
+  streamMenuLabel,
   hasLockedControl,
   urlHost,
   simulatorKey,

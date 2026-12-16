@@ -64,6 +64,7 @@ export default function useDevices({
   const [showControl, setShowControl] = useState(false);
   const [rename, setRename] = useState(null); // { kind: "stream" | "control", id, name }
   const [confirm, setConfirm] = useState(null); // delete confirmation (see ConfirmModal)
+  const [startRce, setStartRce] = useState(null); // { deviceId, name }: offer to start a shut-down device
   const [refreshing, setRefreshing] = useState(false);
   const [toast, toastNode] = useToast();
 
@@ -148,9 +149,16 @@ export default function useDevices({
       onPairsChange?.(setPairFor(current, deviceId, { visible: true }, opts));
     });
 
+    // A shut-down Cloud Emulator device was picked from a menu: offer to start it (the source is
+    // activated once it's starting, see handleRceStarted).
+    electronAPI.onMessageReceived("rce-start-prompt", (event, request) => {
+      if (request?.deviceId) setStartRce(request);
+    });
+
     return () => {
       navigator.mediaDevices.removeEventListener("devicechange", enumerate);
       electronAPI.removeListener("update-capture-device");
+      electronAPI.removeListener("rce-start-prompt");
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -176,15 +184,27 @@ export default function useDevices({
   };
 
   // ----- video rows -----
-  const handleActive = (entry, on) => {
+  const handleActive = async (entry, on) => {
     if (on && isMissingRce(entry.source)) {
       toast(`${entry.name} is no longer on its Cloud Emulator account, so it can't be shown. Remove it in Choose video.`);
       return;
     }
-    if (on && entry.kind === "rce" && entry.source.status && entry.source.status !== "running") {
-      toast(`${entry.name} is ${entry.source.status}. Start it in the Cloud Emulator portal; Carabiner connects once it's running.`);
+    if (on && entry.kind === "rce") {
+      // Ask the API now: the status shown on the row may be minutes old.
+      const { status } = (await electronAPI.invoke("rce-device-status", entry.id).catch(() => null)) || {};
+      if (status === "shutdown") {
+        setStartRce({ deviceId: entry.id, name: entry.name });
+        return;
+      }
+      if (status === "pending") toast(`${entry.name} is starting. Carabiner connects once it's running.`);
     }
     updatePair(entry, { visible: on });
+  };
+
+  // The start dialog started the device (or found it already up): activate its source.
+  const handleRceStarted = ({ deviceId, name }) => {
+    updatePair({ id: deviceId }, { visible: true });
+    toast(`Starting ${name}… Carabiner connects once it's running.`);
   };
 
   const handleControlChoice = (entry, value) => {
@@ -413,11 +433,14 @@ export default function useDevices({
     setRename,
     confirm,
     setConfirm,
+    startRce,
+    setStartRce,
     toast,
     toastNode,
     // video
     handleRefresh,
     handleActive,
+    handleRceStarted,
     handleControlChoice,
     handleDeleteVideo,
     setVideoChosen,

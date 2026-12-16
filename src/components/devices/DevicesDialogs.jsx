@@ -11,6 +11,7 @@ import RenameModal from "../RenameModal";
 import ChooseVideoDialog from "./ChooseVideoDialog";
 import ChooseControlDialog from "./ChooseControlDialog";
 import ConfirmModal from "./ConfirmModal";
+import StartRceDialog from "./StartRceDialog";
 
 // The dialogs, confirmations and toast of the Video and Control tabs. Rendered once (outside the
 // tabs) so either tab can open any of them, e.g. "Choose more devices…" on a Video row.
@@ -28,6 +29,9 @@ function DevicesDialogs({ devices }) {
     setRename,
     confirm,
     setConfirm,
+    startRce,
+    setStartRce,
+    handleRceStarted,
     toast,
     toastNode,
     setVideoChosen,
@@ -86,6 +90,7 @@ function DevicesDialogs({ devices }) {
         onHide={() => setRename(null)}
       />
       <ConfirmModal request={confirm} onHide={() => setConfirm(null)} />
+      <StartRceDialog request={startRce} onHide={() => setStartRce(null)} onStarted={handleRceStarted} />
       {toastNode}
     </>
   );
