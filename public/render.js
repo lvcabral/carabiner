@@ -1289,26 +1289,32 @@ window.addEventListener("DOMContentLoaded", function () {
     return handled;
   }
 
+  const commandChords = KeyUtils.createChordTracker();
+  // Keyups can be lost while the window isn't focused, so don't carry state across a blur
+  window.addEventListener("blur", () => commandChords.clear());
+
   function handleKeyboardEvent(event, mod) {
-    let keyCode = event.code;
-    if (event.shiftKey && !keyCode.startsWith("Shift")) {
-      keyCode = "Shift+" + keyCode;
-    } else if (event.ctrlKey && !keyCode.startsWith("Control")) {
-      keyCode = "Control+" + keyCode;
-    } else if (event.altKey && !keyCode.startsWith("Alt")) {
-      keyCode = "Alt+" + keyCode;
-    } else if (event.metaKey && !keyCode.startsWith("Meta")) {
-      keyCode = "Meta+" + keyCode;
+    const keyCode = KeyUtils.deviceKeyCode(event);
+    // Cmd chords are sent as one press and their keyup dropped (see createChordTracker)
+    const isCommandKey = isMacOS && event.metaKey;
+    // Text typed on the device: not a key release and not a Cmd chord (Cmd+A is not an "a")
+    const isTyped = mod === 0 && !event.metaKey;
+    if (mod === 0) {
+      commandChords.keyDown(event.code, isCommandKey);
+    } else {
+      const wasChord = commandChords.keyUp(event.code);
+      if (wasChord || isCommandKey) return;
     }
     if (controlType === "ecp") {
       const key = ecpKeysMap.get(keyCode);
       if (key && key.toLowerCase() !== "ignore") {
+        const ecpMod = isCommandKey ? -1 : mod;
         if (mod === 0 && showKeystrokes) displayKeyIndicator(formatDeviceKeyLabel(key, "ecp"));
-        recordScriptStep(key, mod);
-        sendKey(key, mod);
+        recordScriptStep(key, ecpMod);
+        sendKey(key, ecpMod);
       } else if (
         !["Alt", "Control", "Meta", "Shift", "Tab", "Dead"].includes(event.key) &&
-        mod === 0
+        isTyped
       ) {
         if (showKeystrokes) displayKeyIndicator(event.key.toUpperCase());
         const litKey = `lit_${encodeURIComponent(event.key)}`;
@@ -1328,7 +1334,7 @@ window.addEventListener("DOMContentLoaded", function () {
         if (showKeystrokes) displayKeyIndicator(formatDeviceKeyLabel(key, "atv"));
         recordScriptStep(key, mod);
         sendKey(key, mod);
-      } else if (event.key.length === 1 && mod === 0) {
+      } else if (event.key.length === 1 && isTyped) {
         if (showKeystrokes) displayKeyIndicator(event.key.toUpperCase());
         const litKey = `lit_${encodeURIComponent(event.key)}`;
         recordScriptStep(litKey, -1);
@@ -1340,7 +1346,7 @@ window.addEventListener("DOMContentLoaded", function () {
         if (showKeystrokes) displayKeyIndicator(formatDeviceKeyLabel(key, "rdk"));
         recordScriptStep(key, mod);
         sendKey(key, mod);
-      } else if (event.key.length === 1 && mod === 0) {
+      } else if (event.key.length === 1 && isTyped) {
         if (showKeystrokes) displayKeyIndicator(event.key.toUpperCase());
         const litKey = `lit_${encodeURIComponent(event.key)}`;
         recordScriptStep(litKey, -1);
@@ -2003,11 +2009,11 @@ ecpKeysMap.set("Control+KeyA", "a");
 ecpKeysMap.set("Control+KeyZ", "b");
 ecpKeysMap.set("F10", "volumemute");
 if (isMacOS) {
-  ecpKeysMap.set("Command+Backspace", "backspace");
-  ecpKeysMap.set("Command+Enter", "play");
-  ecpKeysMap.set("Command+ArrowLeft", "rev");
-  ecpKeysMap.set("Command+ArrowRight", "fwd");
-  ecpKeysMap.set("Command+Digit8", "info");
+  ecpKeysMap.set("Meta+Backspace", "backspace");
+  ecpKeysMap.set("Meta+Enter", "play");
+  ecpKeysMap.set("Meta+ArrowLeft", "rev");
+  ecpKeysMap.set("Meta+ArrowRight", "fwd");
+  ecpKeysMap.set("Meta+Digit8", "info");
 } else {
   ecpKeysMap.set("Control+Backspace", "backspace");
   ecpKeysMap.set("Control+Enter", "play");
@@ -2037,11 +2043,11 @@ adbKeysMap.set("Control+KeyA", "29");
 adbKeysMap.set("Control+KeyZ", "54");
 adbKeysMap.set("F10", "164");
 if (isMacOS) {
-  adbKeysMap.set("Command+Backspace", "67");
-  adbKeysMap.set("Command+Enter", "85");
-  adbKeysMap.set("Command+ArrowLeft", "89");
-  adbKeysMap.set("Command+ArrowRight", "90");
-  adbKeysMap.set("Command+Digit8", "1");
+  adbKeysMap.set("Meta+Backspace", "67");
+  adbKeysMap.set("Meta+Enter", "85");
+  adbKeysMap.set("Meta+ArrowLeft", "89");
+  adbKeysMap.set("Meta+ArrowRight", "90");
+  adbKeysMap.set("Meta+Digit8", "1");
 } else {
   adbKeysMap.set("Control+Backspace", "67");
   adbKeysMap.set("Control+Enter", "85");
@@ -2106,9 +2112,9 @@ atvKeysMap.set("PageUp", "volume_up");
 atvKeysMap.set("PageDown", "volume_down");
 atvKeysMap.set("Insert", "top_menu");
 if (isMacOS) {
-  atvKeysMap.set("Command+Enter", "play_pause");
-  atvKeysMap.set("Command+ArrowLeft", "previous");
-  atvKeysMap.set("Command+ArrowRight", "next");
+  atvKeysMap.set("Meta+Enter", "play_pause");
+  atvKeysMap.set("Meta+ArrowLeft", "previous");
+  atvKeysMap.set("Meta+ArrowRight", "next");
 } else {
   atvKeysMap.set("Control+Enter", "play_pause");
   atvKeysMap.set("Control+ArrowLeft", "previous");
@@ -2134,9 +2140,9 @@ rdkKeysMap.set("PageDown", "208");
 rdkKeysMap.set("Insert", "139");
 rdkKeysMap.set("F10", "113");
 if (isMacOS) {
-  rdkKeysMap.set("Command+Enter", "164");
-  rdkKeysMap.set("Command+ArrowLeft", "168");
-  rdkKeysMap.set("Command+ArrowRight", "208");
+  rdkKeysMap.set("Meta+Enter", "164");
+  rdkKeysMap.set("Meta+ArrowLeft", "168");
+  rdkKeysMap.set("Meta+ArrowRight", "208");
 } else {
   rdkKeysMap.set("Control+Enter", "164");
   rdkKeysMap.set("Control+ArrowLeft", "168");
