@@ -10,15 +10,14 @@
 // Keyboard helpers for the Display window (render.js). Loaded as a classic script before
 // render.js (the global `KeyUtils`) and `require`d by the unit tests, so no DOM or Electron here.
 const KeyUtils = {
-  // Key-map lookup name for a keyboard event: `event.code` prefixed with the active modifier
-  // (Shift, Control, Alt, then Meta; only the first one held is used). The key maps call the
-  // Meta key "Command" on macOS.
-  deviceKeyCode(event, isMac) {
+  // Key-map lookup name for a keyboard event: `event.code` prefixed with the first modifier
+  // held (Shift, Control, Alt, then Meta), e.g. "Meta+Digit8".
+  deviceKeyCode(event) {
     const code = event.code;
     if (event.shiftKey && !code.startsWith("Shift")) return "Shift+" + code;
     if (event.ctrlKey && !code.startsWith("Control")) return "Control+" + code;
     if (event.altKey && !code.startsWith("Alt")) return "Alt+" + code;
-    if (event.metaKey && !code.startsWith("Meta")) return (isMac ? "Command+" : "Meta+") + code;
+    if (event.metaKey && !code.startsWith("Meta")) return "Meta+" + code;
     return code;
   },
 
@@ -29,12 +28,12 @@ const KeyUtils = {
   createChordTracker() {
     const codes = new Set();
     return {
-      // Call on every keydown. A fresh press forgets a stale entry whose keyup never came.
+      // A fresh press forgets a stale entry whose keyup never came.
       keyDown(code, isChord) {
         codes.delete(code);
         if (isChord) codes.add(code);
       },
-      // Call on keyup: true if it belongs to a chord already sent as a single press.
+      // True if this keyup belongs to a chord already sent as a single press.
       keyUp(code) {
         return codes.delete(code);
       },

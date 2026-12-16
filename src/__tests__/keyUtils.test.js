@@ -11,37 +11,29 @@ const ev = (code, mods = {}) => ({
 
 describe("KeyUtils.deviceKeyCode", () => {
   it("returns the plain code with no modifier", () => {
-    expect(KeyUtils.deviceKeyCode(ev("Digit8"), true)).toBe("Digit8");
+    expect(KeyUtils.deviceKeyCode(ev("Digit8"))).toBe("Digit8");
   });
 
-  it("calls the Meta key 'Command' on macOS (the name the key maps use)", () => {
-    expect(KeyUtils.deviceKeyCode(ev("Digit8", { metaKey: true }), true)).toBe("Command+Digit8");
-    expect(KeyUtils.deviceKeyCode(ev("Enter", { metaKey: true }), true)).toBe("Command+Enter");
-  });
-
-  it("keeps 'Meta' elsewhere", () => {
-    expect(KeyUtils.deviceKeyCode(ev("Digit8", { metaKey: true }), false)).toBe("Meta+Digit8");
+  it("prefixes the Meta key (Command on macOS)", () => {
+    expect(KeyUtils.deviceKeyCode(ev("Digit8", { metaKey: true }))).toBe("Meta+Digit8");
+    expect(KeyUtils.deviceKeyCode(ev("Enter", { metaKey: true }))).toBe("Meta+Enter");
   });
 
   it("uses Control and Alt prefixes", () => {
-    expect(KeyUtils.deviceKeyCode(ev("Digit8", { ctrlKey: true }), false)).toBe("Control+Digit8");
-    expect(KeyUtils.deviceKeyCode(ev("KeyA", { altKey: true }), true)).toBe("Alt+KeyA");
+    expect(KeyUtils.deviceKeyCode(ev("Digit8", { ctrlKey: true }))).toBe("Control+Digit8");
+    expect(KeyUtils.deviceKeyCode(ev("KeyA", { altKey: true }))).toBe("Alt+KeyA");
   });
 
   it("only uses the first modifier held (Shift, Control, Alt, then Meta)", () => {
-    expect(KeyUtils.deviceKeyCode(ev("KeyA", { shiftKey: true, metaKey: true }), true)).toBe(
-      "Shift+KeyA"
-    );
-    expect(KeyUtils.deviceKeyCode(ev("KeyA", { ctrlKey: true, metaKey: true }), true)).toBe(
-      "Control+KeyA"
-    );
+    expect(KeyUtils.deviceKeyCode(ev("KeyA", { shiftKey: true, metaKey: true }))).toBe("Shift+KeyA");
+    expect(KeyUtils.deviceKeyCode(ev("KeyA", { ctrlKey: true, metaKey: true }))).toBe("Control+KeyA");
   });
 
   it("does not prefix a modifier key with itself", () => {
-    expect(KeyUtils.deviceKeyCode(ev("MetaLeft", { metaKey: true }), true)).toBe("MetaLeft");
-    expect(KeyUtils.deviceKeyCode(ev("ShiftLeft", { shiftKey: true }), true)).toBe("ShiftLeft");
-    expect(KeyUtils.deviceKeyCode(ev("ControlLeft", { ctrlKey: true }), false)).toBe("ControlLeft");
-    expect(KeyUtils.deviceKeyCode(ev("AltLeft", { altKey: true }), false)).toBe("AltLeft");
+    expect(KeyUtils.deviceKeyCode(ev("MetaLeft", { metaKey: true }))).toBe("MetaLeft");
+    expect(KeyUtils.deviceKeyCode(ev("ShiftLeft", { shiftKey: true }))).toBe("ShiftLeft");
+    expect(KeyUtils.deviceKeyCode(ev("ControlLeft", { ctrlKey: true }))).toBe("ControlLeft");
+    expect(KeyUtils.deviceKeyCode(ev("AltLeft", { altKey: true }))).toBe("AltLeft");
   });
 });
 
