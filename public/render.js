@@ -1289,32 +1289,31 @@ window.addEventListener("DOMContentLoaded", function () {
     return handled;
   }
 
+  const commandChords = KeyUtils.createChordTracker();
+  // Keyups can be lost while the window isn't focused, so don't carry state across a blur
+  window.addEventListener("blur", () => commandChords.clear());
+
   function handleKeyboardEvent(event, mod) {
-    let keyCode = event.code;
-    if (event.shiftKey && !keyCode.startsWith("Shift")) {
-      keyCode = "Shift+" + keyCode;
-    } else if (event.ctrlKey && !keyCode.startsWith("Control")) {
-      keyCode = "Control+" + keyCode;
-    } else if (event.altKey && !keyCode.startsWith("Alt")) {
-      keyCode = "Alt+" + keyCode;
-    } else if (event.metaKey && !keyCode.startsWith("Meta")) {
-      // The key maps call it "Command" on macOS
-      keyCode = (isMacOS ? "Command+" : "Meta+") + keyCode;
+    const keyCode = KeyUtils.deviceKeyCode(event, isMacOS);
+    // macOS sends no keyup for a key pressed while Cmd is held, so a keydown would never be
+    // released: Command chords are sent as a single keypress and their keyup is dropped.
+    const isCommandKey = isMacOS && keyCode.startsWith("Command+");
+    if (mod === 0) {
+      commandChords.keyDown(event.code, isCommandKey);
+    } else if (commandChords.keyUp(event.code) || isCommandKey) {
+      return;
     }
     if (controlType === "ecp") {
       const key = ecpKeysMap.get(keyCode);
       if (key && key.toLowerCase() !== "ignore") {
-        // macOS doesn't deliver keyup for a key pressed while Cmd is held, so a
-        // keydown would never be released: send a single keypress instead.
-        const isCommandKey = isMacOS && keyCode.startsWith("Command+");
-        if (isCommandKey && mod !== 0) return;
         const ecpMod = isCommandKey ? -1 : mod;
         if (mod === 0 && showKeystrokes) displayKeyIndicator(formatDeviceKeyLabel(key, "ecp"));
         recordScriptStep(key, ecpMod);
         sendKey(key, ecpMod);
       } else if (
         !["Alt", "Control", "Meta", "Shift", "Tab", "Dead"].includes(event.key) &&
-        mod === 0
+        mod === 0 &&
+        !event.metaKey // an unmapped Cmd chord (Cmd+A...) is not text for the device
       ) {
         if (showKeystrokes) displayKeyIndicator(event.key.toUpperCase());
         const litKey = `lit_${encodeURIComponent(event.key)}`;
@@ -1334,7 +1333,7 @@ window.addEventListener("DOMContentLoaded", function () {
         if (showKeystrokes) displayKeyIndicator(formatDeviceKeyLabel(key, "atv"));
         recordScriptStep(key, mod);
         sendKey(key, mod);
-      } else if (event.key.length === 1 && mod === 0) {
+      } else if (event.key.length === 1 && mod === 0 && !event.metaKey) {
         if (showKeystrokes) displayKeyIndicator(event.key.toUpperCase());
         const litKey = `lit_${encodeURIComponent(event.key)}`;
         recordScriptStep(litKey, -1);
@@ -1346,7 +1345,7 @@ window.addEventListener("DOMContentLoaded", function () {
         if (showKeystrokes) displayKeyIndicator(formatDeviceKeyLabel(key, "rdk"));
         recordScriptStep(key, mod);
         sendKey(key, mod);
-      } else if (event.key.length === 1 && mod === 0) {
+      } else if (event.key.length === 1 && mod === 0 && !event.metaKey) {
         if (showKeystrokes) displayKeyIndicator(event.key.toUpperCase());
         const litKey = `lit_${encodeURIComponent(event.key)}`;
         recordScriptStep(litKey, -1);

@@ -45,3 +45,5 @@ This document provides an overview of the key mappings defined in `ecpKeysMap`, 
 - ² The Device Control action differs by protocol: the first label applies to ECP/ADB/RDK, the second to ATV.
 - ³ On RDK the plain `Backspace` key maps to keycode `14` (Backspace); the `Cmd/Ctrl+Backspace` combos have no RDK mapping.
 - N/A means the key has no mapping for that protocol and will be ignored.
+- On macOS the `Command+…` keys send a single press to the device (macOS does not report the release of a key pressed while Command is held), so holding `Command+ArrowLeft` / `Command+ArrowRight` does not keep scanning. Use `PageUp` / `PageDown` to hold-to-scan on a Roku.
+- A `Command+` combination that is not listed (for example `Command+A`) is ignored, not typed on the device.
